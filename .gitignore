@@ -1,0 +1,9 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Saved face vectors (personal/biometric data)
+faces/*.npy
+
+# .pt files are not used at runtime (only the ncnn models are)
+*.pt
