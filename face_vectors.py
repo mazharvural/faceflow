@@ -47,7 +47,8 @@ import re
 
 HEADER = struct.Struct("<QHH")
 FRAME_BUFFER = 30
-NAME_MAX_LEN = 32
+NAME_MAX_LEN = 32  # gui/gui_app.py uses the same limit
+NAME_RE = re.compile(rf"[a-z0-9_-]{{1,{NAME_MAX_LEN}}}")
 
 
 def clean_name(raw):
@@ -59,9 +60,7 @@ def clean_name(raw):
   if not isinstance(raw, str):
     return ""
   name = raw.strip().lower().replace(" ", "_")
-  if not re.fullmatch(r"[a-z0-9_-]{1,%d}" % NAME_MAX_LEN, name):
-    return ""
-  return name
+  return name if NAME_RE.fullmatch(name) else ""
 
 
 class FaceRecognitionBackend:
@@ -88,10 +87,12 @@ class FaceRecognitionBackend:
     self.lock = threading.Lock()
     self.latest_task = None
     self.cached_faces = []
+    self.people_version = 0  # bumped by set_people(); a worker result built on an older version is dropped
     self.enrolling = False
     self.samples = []
     self.last_sample = 0.0
     self.msg = ""
+    self.enroll_result = ""  # "saved" / "cancelled" after an enrollment ends, for the GUI
     self.vec_fps = 0.0
     self.frames = OrderedDict()
 
@@ -145,6 +146,7 @@ class FaceRecognitionBackend:
 
       with self.lock:
         task, self.latest_task = self.latest_task, None
+        version = self.people_version
       if task is None:
         time.sleep(0.01)
         continue
@@ -177,7 +179,8 @@ class FaceRecognitionBackend:
       with self.lock:
         if self.enrolling:
           self.enroll_step(vecs, now)
-        self.cached_faces = new_cache
+        if version == self.people_version:  # else labels may name a deleted/replaced person
+          self.cached_faces = new_cache
       if len(vecs) == 0:
         time.sleep(0.02)
 
@@ -192,10 +195,24 @@ class FaceRecognitionBackend:
         mean = np.mean(self.samples, axis=0)
         mean /= np.linalg.norm(mean)
         np.save(f"{self.FACES_DIR}/{self.NAME}.npy", mean)
-        # Replace the dict instead of mutating it: who() reads self.people outside the lock.
-        self.people = {**self.people, self.NAME: mean}
-        self.msg = f"Saved {self.NAME}"
-        self.enrolling, self.NAME = False, ""
+        self.set_people({**self.people, self.NAME: mean})
+        self.finish_enroll(f"Saved {self.NAME}", "saved")
+
+  def set_people(self, people):
+    """The only place self.people changes (call with the lock held).
+
+    The dict is replaced, never mutated, because who() reads self.people outside the lock.
+    Cached labels are dropped, since they may name someone who was just replaced or deleted,
+    and the version bump stops the worker from writing back labels computed before this.
+    """
+    self.people = people
+    self.people_version += 1
+    self.cached_faces = []
+
+  def finish_enroll(self, msg, result):
+    """End the current enrollment (call with the lock held)."""
+    self.enrolling, self.NAME, self.samples = False, "", []
+    self.msg, self.enroll_result = msg, result
 
   def handle_cmd(self, c):
     """Commands from the GUI (port 9995):
@@ -214,11 +231,10 @@ class FaceRecognitionBackend:
           self.msg = "Enter a valid name in the GUI (a-z, 0-9, _ or -)"
         else:
           self.NAME, self.enrolling, self.samples = name, True, []
-          self.msg = "Turn your head slowly"
+          self.msg, self.enroll_result = "Turn your head slowly", ""
       elif cmd == "cancel":
         if self.enrolling:
-          self.msg = "Cancelled"
-        self.enrolling, self.NAME, self.samples = False, "", []
+          self.finish_enroll("Cancelled", "cancelled")
       elif cmd == "delete":
         name = clean_name(c.get("name"))
         if name not in self.people:  # only names that really exist; never a path from the network
@@ -228,8 +244,7 @@ class FaceRecognitionBackend:
           os.remove(os.path.join(self.FACES_DIR, f"{name}.npy"))
         except FileNotFoundError:
           pass
-        self.people = {k: v for k, v in self.people.items() if k != name}
-        self.cached_faces = []  # drop labels that may still show the deleted name
+        self.set_people({k: v for k, v in self.people.items() if k != name})
         self.msg = f"Deleted {name}"
       elif cmd == "threshold":
         try:
@@ -283,14 +298,15 @@ class FaceRecognitionBackend:
         with self.lock:
           has_boxes = fresh and bool(yolo["boxes"])
           faces = [{"box": f["box"], "label": f["label"], "score": f["score"]} for f in self.cached_faces] if has_boxes else []
-          out_sock.send_json({
+          state = {
             "faces": faces,
             "threshold": self.THRESHOLD,
             "fps": round(self.vec_fps, 2),
             "enroll": {"on": self.enrolling, "name": self.NAME, "count": len(self.samples),
-                       "total": self.SAMPLES, "msg": self.msg},
+                       "total": self.SAMPLES, "msg": self.msg, "result": self.enroll_result},
             "people": sorted(self.people),
-          })
+          }
+        out_sock.send_json(state)  # send outside the lock, so the worker thread is not held up
     except KeyboardInterrupt:
       pass
     finally:

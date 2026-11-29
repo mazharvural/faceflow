@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Orange Pi Camera
+Comment=Live face recognition view and people manager for the Orange Pi camera
+Exec=python3 /home/mazhar/Desktop/v2/face_save/gui/gui_app.py
+Path=/home/mazhar/Desktop/v2/face_save/gui
+Icon=camera-web
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=orange-pi-camera

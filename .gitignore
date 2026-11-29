@@ -1,0 +1,9 @@
+# Python önbelleği
+__pycache__/
+*.pyc
+
+# Kayıtlı yüz vektörleri (kişisel/biyometrik veri)
+faces/*.npy
+
+# .pt dosyaları çalışırken kullanılmıyor (sadece ncnn modelleri kullanılıyor)
+*.pt
