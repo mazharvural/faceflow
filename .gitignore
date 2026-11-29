@@ -1,9 +1,9 @@
-# Python önbelleği
+# Python cache
 __pycache__/
 *.pyc
 
-# Kayıtlı yüz vektörleri (kişisel/biyometrik veri)
+# Saved face vectors (personal/biometric data)
 faces/*.npy
 
-# .pt dosyaları çalışırken kullanılmıyor (sadece ncnn modelleri kullanılıyor)
+# .pt files are not used at runtime (only the ncnn models are)
 *.pt
